@@ -289,3 +289,36 @@ def build_full_geometric_path(best_path, route_sm):
         else:
             full_geometric_path.extend(segment[2:])  # skip the repeated point
     return np.array(full_geometric_path)
+
+# ===========================================================================
+# NO-WAYPOINT SHORTCUT: direct start -> goal corner-wrap
+#
+# The Van-Ramp scenario has no stations, so there is nothing to order: only
+# start -> goal. Building the whole NxN TSP matrix would be wasted work. This function
+# calls the same corner-routing logic (gotoCorner3 / check_rectHit) for a single segment,
+# so it is cheap enough to be called every simulation frame from the robot's LIVE
+# position.
+# ===========================================================================
+
+def direct_corner_path(start, goal, rect_obstacles, expanded_rects, eps_expanded_rects):
+    """
+    Shortest rectangle-avoiding route directly from start to goal.
+
+    Returns None if no valid route could be found this call (can happen when
+    `start` lands almost exactly on a buffer-zone boundary - possible now that
+    this is called every simulation frame from the robot's live, APF-driven
+    position, unlike the one-shot waypoint version). Callers should fall back
+    to the previous frame's path rather than crashing.
+    """
+    eq = line_mb(start, goal)
+    line_store = {
+        "p1": tuple(start), "p2": tuple(start), "equation": eq,
+        "p1_before": tuple(start), "weight": 0, "p2_goal": tuple(goal), "hit_rects": 0,
+    }
+    goal_list = []
+    visited = [line_store["p2"]]
+    gotoCorner3(visited, line_store, goal_list, rect_obstacles, expanded_rects, eps_expanded_rects)
+    if not goal_list:
+        return None
+    best = min(goal_list, key=lambda item: item["weight"])
+    return np.array(best["p1_before"])

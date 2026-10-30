@@ -453,8 +453,8 @@ class RRTPlanner:
         goal = self._push_out_of_collision(goal, rect_obstacles, obstacles_noisy,
                                            obstacle_speeds, F, robot_theta_deg=robot_theta_deg)
 
-        # TO PREVENT THE RRT FROM MOVING IN SMALL JITTERY ZIGZAG STEPS
-                # --- GREEDY DIRECT CONNECT ---
+        # NEW (added by Damla): to make it behave more like A*:
+        # --- GREEDY DIRECT CONNECT ---
         # If the straight segment to the goal is clear, there is no need to grow a tree at all:
         # return [start, goal] directly. This is the greedy connect step of RRT-Connect.
         #
@@ -467,7 +467,8 @@ class RRTPlanner:
                 and self._is_path_clear_rect(start, goal, rect_obstacles, expanded_rects,
                                              robot_theta_deg)):
             return [start, goal]
- 
+        # END OF THE NEW PART.
+
         root = RRTNode(start)
         tree = [root]
  

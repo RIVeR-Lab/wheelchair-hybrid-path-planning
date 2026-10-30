@@ -1,42 +1,45 @@
 """
 scenario_config.py
 ===================
-THIS is the only file you touch to switch between the "normal" /
-"crowded" / "extra_crowded" test platforms.
+SINGLE SOURCE: simplified single-truck scenario, at the scale of the OLD 30x30
+map. Changing this file = changing the scenario.
 
-Before this refactor, the same obstacle arrays (obstacles_true,
-obstacle_speeds, sizes...) were copy-pasted - with slightly different
-comment/uncomment states - into every single main_*.py / APF_*.py file
-in the project. Change the scenario in one file, forget to change it in
-another, and RRT ends up racing A* on two different maps without anyone
-noticing.
+Map: a single rectangular obstacle ("truck"), NO waypoints/stations.
+The global path (start->goal) is recomputed at every simulation step from
+the robot's current position (no TSP/PSO, single-segment corner routing).
 
-Now every script imports its environment from here, so there is exactly
-one switch:  -->  SCENARIO = "..."   below.
+Dynamic obstacles: 4 "humans" (ellipses). Each human has TWO centres:
+the true one and one corrupted by MoCap noise (noisy).
+
+All numerical values are restored to their versions in the OLD ~100-unit / 30x30 map
+(force coefficients, ellipse sizes, d0 values, step sizes) - as
+requested.
 """
+
 # The robot was turned into an ellipse, and the buffer of the extended rectangles was widened (buffer + robot_a).
 # Since the rectangle repulsive force starts at robot_a, the robot can enter the extended rectangle. 
 # The RRT and A* parameters were made equal.
 import numpy as np
 
-# ===========================================================================
-# 1) PICK THE SCENARIO
-#    Options: "normal"  |  "crowded"  |  "extra_crowded"
-#    (each one is a strict superset of the previous: extra_crowded =
-#     crowded + more obstacles, crowded = normal + more obstacles)
-# ===========================================================================
-SCENARIO = "crowded"
 
-_VALID_SCENARIOS = ("normal", "crowded", "extra_crowded")
-if SCENARIO not in _VALID_SCENARIOS:
-    raise ValueError(f"Unknown SCENARIO '{SCENARIO}', pick one of {_VALID_SCENARIOS}")
+# ===========================================================================
+# 1) MAP LIMITS (Van-Ramp: for plotting and the A* bounds)
+# ===========================================================================
+CAGE_XLIM = (-50, 50)
+CAGE_YLIM = (-50, 50)
 
 
 # ===========================================================================
-# 2) START / GOAL / ROBOT
+# 2) TWO VANS + START / GOAL
 # ===========================================================================
-Q_START = np.array([-40.0, -40.0])
-Q_GOAL_FINAL = np.array([20.0, 10.0])
+TRUCK1 = [-20.0, -2.0, 30.0, 12.0]    # y:  -2 ..  10
+TRUCK2 = [-20.0, -22.0, 30.0, 12.0]   # y: -22 .. -10
+RECT_OBSTACLES = [TRUCK1, TRUCK2]
+
+Q_START = np.array([-15.0, -5.0])     # in the corridor between the two vans
+Q_GOAL_FINAL = np.array([15.0, 5.0])  # on the right, level with the upper van
+# With this combination the straight line CROSSES the van -> corner routing is triggered.
+
 V_ROBOT = 30.0
 SIGMA = 0.1  # 10 cm position uncertainty on the noisy obstacle readings
 
@@ -46,7 +49,7 @@ SIGMA = 0.1  # 10 cm position uncertainty on the noisy obstacle readings
 #    Identical across all scenarios in the original code, so it lives here
 #    once instead of being redefined in every APF_*.py file.
 # ===========================================================================
-ROBOT_IS_POINT = True      # True -> point robot, False -> elliptical body
+ROBOT_IS_POINT = False      # True -> point robot, False -> elliptical body
 
 ROBOT_A = 1.0  # semi-axis along the direction of motion (m) #2.0
 ROBOT_B = 0.5  # semi-axis perpendicular to it (m) #1.0
@@ -59,143 +62,141 @@ EPS = 0.001    # micro-shrinking for eps_expanded_rects
 
 
 def init_environment():
-    """Rectangular obstacles, their safety-buffered copies, and waypoints."""
-
-    # x_min, y_min, width, height
-    rect_obstacles = [
-        [-40, -30, 12, 3],   # truck: narrow and long
-        [20, -35, 6, 3],     # van / minibus
-        [-45, 15, 10, 4],    # large vehicle
-        [5, 25, 3, 2],       # bicycle / small vehicle
-        [-6, -6.5, 12, 3],   # truck
-        [-13.5, -23.0, 12, 6],
-    ]
-
+    """Two vans + their expanded (buffered) versions. NO waypoints."""
     expanded_rects = [[x - BUFFER, y - BUFFER, w + 2 * BUFFER, h + 2 * BUFFER]
-                       for x, y, w, h in rect_obstacles]
-
-    # Derived from expanded_rects (previously written by hand as "-1 + eps"
-    # assuming buffer=1; it now adapts automatically if BUFFER changes).
+                      for x, y, w, h in RECT_OBSTACLES]
     eps_expanded_rects = [[x + EPS, y + EPS, w - 2 * EPS, h - 2 * EPS]
-                           for x, y, w, h in expanded_rects]
-
-    waypoints = np.array([
-        [-30, -35],
-        [25, -40],
-        [-48, 20],
-        [7, 30],
-        [15, -2],
-        [0, 5],
-        [-10, 0],
-        [-20, -20],
-    ])
-
-    return rect_obstacles, expanded_rects, eps_expanded_rects, waypoints
+                          for x, y, w, h in expanded_rects]
+    return RECT_OBSTACLES, expanded_rects, eps_expanded_rects
 
 
-def init_environment_waypoints():
-    """Just the waypoints, e.g. for replanning mid-simulation."""
-    return init_environment()[3]
-
-
-RECT_OBSTACLES, EXPANDED_RECTS, EPS_EXPANDED_RECTS, WAYPOINTS = init_environment()
-
-# The rectangles CAN move in the simulation (rectangle_speeds), but by
-# default they are stationary - flip the * 0 below to * 1 (or your own
-# scale) if you want moving rectangles again.
-RECTANGLE_SPEEDS = np.array([
-    [-0.1, 0.1], [-0.2, 0.2], [0.1, 0.2], [-0.2, -0.1], [0.1, -0.1], [-0.1, 0.1],
-]) * 0
+RECT_OBSTACLES, EXPANDED_RECTS, EPS_EXPANDED_RECTS = init_environment()
+RECTANGLE_SPEEDS = np.zeros((len(RECT_OBSTACLES), 2))
 
 
 # ===========================================================================
-# 4) ELLIPTICAL (DYNAMIC) OBSTACLES
-#    Built up in layers: normal -> +crowded -> +extra_crowded.
-#    Each layer below is IDENTICAL to the arrays that used to live inline
-#    (with comment/uncomment) in computeTSP.py / main*.py / APF_*.py.
+# 3) HUMANS (4 dynamic elliptical obstacles)
 # ===========================================================================
+# 4 humans spread ALONG the start(-15,-5) -> corner(11,-3) -> goal(15,0) line.
+# Since the truck's expanded box extends down to y=-3, I placed the humans on the
+# lower leg of the route (in the y<-3 band) and on the right leg after the corner.
+# HUMANS_TRUE_DEFAULT = np.array([
+#     [-7.0, -4.3],
+#     [ 1.0, -5.9],
+#     [ 8.0, -6.4],
+#     [13.0, -1.4],
+# ])
 
-# --- layer 0: "normal" (16 obstacles) --------------------------------------
-_OBS_NORMAL = np.array([
-    [-18.0, -10.0], [18, -20], [18, 8], [22, 26], [23, 15], [-23, 15], [5, 5],
-    [-44, -34], [15, -10], [10, 5], [-30, 0], [-20, -20], [0, 0], [-35, 3],  # #7: previously [-40, -30]
-    [-26, -34], [2, -10],                                                    # #14: previously [-26, -27]
-])
-_SPEEDS_NORMAL = np.array([
-    [-0.1, 0.1], [-0.2, 0.2], [0.1, 0.2], [-0.2, -0.1], [0.1, -0.1], [-0.1, 0.1],
-    [0.2, 0.1], [-0.1, 0.1], [-0.2, 0.1], [-0.2, 0.2], [-0.2, 0.2], [-0.2, 0.2],
-    [-0.2, 0.2], [0.2, 0.1], [-0.1, 0.1], [-0.2, 0.1],
-])
-_SIZES_NORMAL = np.array([1.2, 1.5, 1.0, 1.3, 0.8, 1.6, 1.1, 1.0,
-                           1.2, 1.8, 2.0, 1.8, 1.9, 1.4, 1.5, 1.8])
+# # Speeds (consistent with the old *80-scaled speed logic, medium speed)
+# HUMAN_SPEEDS_DEFAULT = np.array([
+#     [-0.1,  0.1],
+#     [ 0.2,  0.1],
+#     [-0.2,  0.2],
+#     [ 0.1, -0.1],
+# ]) * 80
 
-# --- layer 1: "crowded" adds 8 more obstacles (16 -> 24) -------------------
-_OBS_CROWDED_ADD = np.array([
-    [11, -12], [-3, 0], [-45, 0], [-23, -25], [8, 10], [-35, 10], [-21, -17], [21, -10],
-    # ^ #17: previously [-3, -3]      ^ #19: previously [-25, -25]   ^ #21: previously [-35, 13]
-])
-_SPEEDS_CROWDED_ADD = np.array([
-    [-0.1, 0.1], [-0.2, 0.2], [0.1, 0.2], [-0.2, -0.1], [0.1, -0.1], [-0.1, 0.1], [0.2, 0.1], [-0.1, 0.1],
-])
-_SIZES_CROWDED_ADD = np.array([1.2, 1.5, 1.0, 1.3, 0.8, 1.6, 1.1, 1.0])
+# HUMANS_TRUE_DEFAULT = np.array([
+#     [-12.0, -6.0],
+#     [ -9.0, -4.0],
+#     [ -6.0, -5.5],
+#     [ -3.0, -3.5],
+#     [  0.0, -5.0],
+#     [  3.0, -3.2],
+#     [  6.0, -4.8],
+#     [  9.0, -3.0],
+#     [ 11.5, -1.5],
+#     [ 13.0, -0.5],
+#     [  7.5,  -5.0],
+#     [ 15.0,  3.5],
+#     [-22.0, -15.0],
+#     [-10.0, -25.0]
+# ])
 
-# --- layer 2: "extra_crowded" adds 32 more obstacles (24 -> 56) ------------
-_OBS_EXTRA_SCATTER = np.array([
-    [-10, -5], [-12, 4], [-8, 8], [-6, -12], [-4, 15],
-    [2, 12], [4, -11], [6, 18], [8, -15], [12, 6],        # #30: previously [4, -8]
-    [-14, -12], [-16, 10], [-20, 5], [-22, -8], [-24, 12],  # #34: previously [-14, -14]
-    [14, 14], [16, -6], [20, 2], [24, -12], [26, 8],
-])
-_OBS_CLUSTER_1 = np.array([
-    [-22, -22], [-21, -19], [-19, -23], [-18, -21], [-23, -18], [-20, -24],
-])
-_OBS_CLUSTER_2 = np.array([
-    [18, -42], [21, -41], [23, -41], [19, -41], [24, -39], [17, -40],
-    # ^ #51: previously [21, -38]              ^ #53: previously [19, -37]
-])
-_OBS_EXTRA_ADD = np.vstack((_OBS_EXTRA_SCATTER, _OBS_CLUSTER_1, _OBS_CLUSTER_2))
+# # Speeds (consistent with the old *80-scaled speed logic). Must have the SAME LENGTH as HUMANS.
+# HUMAN_SPEEDS_DEFAULT = np.array([
+#     [-0.1,  0.1],
+#     [ 0.2,  0.1],
+#     [-0.2,  0.2],
+#     [ 0.1, -0.1],
+#     [-0.1,  0.1],
+#     [ 0.2,  0.1],
+#     [-0.2,  0.2],
+#     [ 0.1, -0.1],
+#     [-0.15, 0.1],
+#     [ 0.1,  0.15],
+#     [-0.2, -0.1],
+#     [ 0.15, 0.2],
+#     [-0.2, -0.1],
+#     [ 0.15, 0.2]
+# ]) * 80
 
-_SPEEDS_EXTRA_SCATTER = np.array([
-    [-0.1, 0.1], [-0.2, 0.2], [0.1, 0.2], [-0.2, -0.1], [0.1, -0.1],
-    [-0.1, 0.1], [0.2, 0.1], [-0.1, 0.1], [-0.2, 0.1], [-0.2, 0.2],
-    [0.1, -0.2], [-0.2, 0.1], [0.2, -0.1], [-0.1, -0.2], [0.1, 0.1],
-    [-0.2, 0.2], [0.1, -0.1], [-0.1, 0.2], [0.2, -0.2], [-0.2, 0.1],
-])
-_SPEEDS_CLUSTER = np.array([
-    [-0.1, 0.1], [-0.2, 0.2], [0.1, 0.2], [-0.2, -0.1], [0.1, -0.1], [-0.1, 0.1],
-    [0.2, 0.1], [-0.1, 0.1], [-0.2, 0.1], [-0.2, 0.2], [0.1, -0.2], [-0.2, 0.1],
-])
-_SPEEDS_EXTRA_ADD = np.vstack((_SPEEDS_EXTRA_SCATTER, _SPEEDS_CLUSTER))
+# ===========================================================================
+# 3) HUMAN (1 elliptical obstacle swinging back and forth ON the GLOBAL PATH)
+# ===========================================================================
+# The swing axis is NOT written by hand - it is DERIVED from the first segment of the global path.
+# In the previous version _A/_B were written by hand and belonged to the route with BUFFER=1.0;
+# when ROBOT_IS_POINT=False was set, the route shifted but the axis stayed where it was,
+# and the human started passing 0.9 m beside the path.
+from tsp_planner import direct_corner_path as _dcp
 
-_SIZES_EXTRA_SCATTER = np.array([
-    1.3, 1.7, 1.1, 1.4, 0.9, 1.6, 1.2, 1.0, 1.5, 1.8,
-    2.0, 1.7, 1.3, 1.6, 1.2, 0.9, 1.4, 1.1, 1.9, 1.5,
-])
-_SIZES_CLUSTER = np.array([1.6, 1.4, 1.8, 1.5, 1.7, 1.3, 1.9, 1.5, 1.6, 1.8, 1.4, 1.7])
-_SIZES_EXTRA_ADD = np.concatenate((_SIZES_EXTRA_SCATTER, _SIZES_CLUSTER))
+_path0 = _dcp(Q_START, Q_GOAL_FINAL, RECT_OBSTACLES, EXPANDED_RECTS, EPS_EXPANDED_RECTS)
+if _path0 is None or len(_path0) < 3:
+    raise ValueError("Global path could not be computed - cannot set up the swing axis.")
 
+_A = np.asarray(_path0[1], dtype=float)    # start of the robot
+_B = np.asarray(_path0[2], dtype=float)    # first actual corner
+_seg_dir = (_B - _A) / np.linalg.norm(_B - _A)
+_mid = (_A + _B) / 2.0
 
+HUMAN_WALK_SPEED = 24.5    #8.0# constant walking speed along the swing
+SWING_HALF = 10.0          # goes back and forth +/- this many metres from the middle
+SWING_A = _mid - _seg_dir * SWING_HALF     # rear end
+SWING_B = _mid + _seg_dir * SWING_HALF     # front end
+HUMAN_SWING_MODE = True
 
-def _build_scenario(scenario):
-    """Stack the layers cumulatively depending on which scenario is picked."""
-    obstacles = _OBS_NORMAL
-    speeds = _SPEEDS_NORMAL
-    sizes = _SIZES_NORMAL
+# The human starts exactly at the MIDDLE of the segment - not a hand-written number.
+HUMANS_TRUE_DEFAULT = _mid.reshape(1, 2).copy()
 
-    if scenario in ("crowded", "extra_crowded"):
-        obstacles = np.vstack((obstacles, _OBS_CROWDED_ADD))
-        speeds = np.vstack((speeds, _SPEEDS_CROWDED_ADD))
-        sizes = np.concatenate((sizes, _SIZES_CROWDED_ADD))
+HUMAN_SPEEDS_DEFAULT = np.array([_seg_dir * HUMAN_WALK_SPEED])
 
-    if scenario == "extra_crowded":
-        obstacles = np.vstack((obstacles, _OBS_EXTRA_ADD))
-        speeds = np.vstack((speeds, _SPEEDS_EXTRA_ADD))
-        sizes = np.concatenate((sizes, _SIZES_EXTRA_ADD))
+_SIZES = np.ones(len(HUMANS_TRUE_DEFAULT))   # per-person size factor
+_OBSTACLES_TRUE_DEFAULT = HUMANS_TRUE_DEFAULT.astype(float)
+_OBSTACLE_SPEEDS_DEFAULT = HUMAN_SPEEDS_DEFAULT.astype(float)
 
-    return obstacles.astype(float), speeds.astype(float) * 80.0, sizes
+# ===========================================================================
+# 3) HUMANS (4 freely walking dynamic elliptical obstacles)
+# ===========================================================================
+# Swing mode OFF: the humans walk freely with apply_stochastic_maneuver, and
+# the speed magnitude is resampled within [VMAG_MIN, VMAG_MAX] according to
+# HUMAN_SPEED_MODE. The ellipse sizes therefore grow and shrink with speed -
+# the same behaviour as in the station-based scenario.
+#
+# Positions: spread ALONG the start -> first corner line. Since the expanded
+# boxes of the vans extend down to y=-3, they stand on the lower leg of the route
+# (in the y < -3 band) and on the right leg after the corner.
+# HUMAN_SWING_MODE = False
 
+# HUMANS_TRUE_DEFAULT = np.array([
+#     [-7.0, -4.3],
+#     [ 1.0, -5.9],
+#     [ 8.0, -6.4],
+#     [13.0, -1.4],
+# ])
 
-_OBSTACLES_TRUE_DEFAULT, _OBSTACLE_SPEEDS_DEFAULT, _SIZES = _build_scenario(SCENARIO)
+# # Speeds (old *80-scaled logic). vmag: 11.3 / 17.9 / 22.6 / 11.3
+# HUMAN_SPEEDS_DEFAULT = np.array([
+#     [-0.1,  0.1],
+#     [ 0.2,  0.1],
+#     [-0.2,  0.2],
+#     [ 0.1, -0.1],
+# ]) * 80
+
+# # Per-person size factor: ELLIPSE_A_BASE = ELLIPSE_A0 * _SIZES
+# # If they were all 1.0, the four humans would have the same size.
+# _SIZES = np.array([1.2, 0.8, 1.5, 1.0])
+
+# _OBSTACLES_TRUE_DEFAULT = HUMANS_TRUE_DEFAULT.astype(float)
+# _OBSTACLE_SPEEDS_DEFAULT = HUMAN_SPEEDS_DEFAULT.astype(float)
 
 # Ellipse shape parameters (same for every scenario)
 # ELLIPSE_A0 = 2.0     # base major axis (along velocity direction)
@@ -207,8 +208,10 @@ _OBSTACLES_TRUE_DEFAULT, _OBSTACLE_SPEEDS_DEFAULT, _SIZES = _build_scenario(SCEN
 
 ELLIPSE_A0 = 0.5     # base major axis (along velocity direction)
 ELLIPSE_B0 = 0.4     # base minor axis (perpendicular to velocity)
-ELLIPSE_ALPHA = 0.2  # major-axis growth with speed
-ELLIPSE_BETA = 0.1  # minor-axis growth with speed
+# ELLIPSE_ALPHA = 0.2  # major-axis growth with speed
+# ELLIPSE_BETA = 0.1  # minor-axis growth with speed
+ELLIPSE_ALPHA = 0.1   # station-based repo and earlier van-ramp: 0.2
+ELLIPSE_BETA = 0.05   # station-based repo and earlier van-ramp: 0.1
 ELLIPSE_A_MAX = 3.0 
 ELLIPSE_B_MAX = 1.5 
 
@@ -249,7 +252,7 @@ RECT_FORCE_DIR = "center"           # <- to change: "nearest_edge"
 # humans cannot enter the expanded box either.
 # NOTE: the initial coordinates of 9 humans were moved outside this band (see the
 # "#N: previously ..." comments above); otherwise they would be thrown out of place at frame 0.
-HUMAN_RECT_CLEARANCE = ELLIPSE_A_MAX   # =3.0, same as in Van-Ramp
+HUMAN_RECT_CLEARANCE = 1.0 #ELLIPSE_A_MAX   # =3.0, same as in Van-Ramp
 HUMAN_RECT_PUSH_MARGIN = 0.3      # Van-Ramp: 0.3 (same)
 
 N_MC = 1  # default number of Monte Carlo runs for the *_MCsim entry points
@@ -283,8 +286,7 @@ POT_K_REP = 10.0
 # ===========================================================================
 DT = 0.01                    # simulation time step (s)       | Van-Ramp: 0.01
 GOAL_TOLERANCE = 1.0         # a station/goal counts as "reached" within this distance
-REPLAN_PERIOD = 1000         # global replan with PSO every this many frames
-
+SUBGOAL_TOLERANCE = 1.5   # move on to the next one within this distance of an intermediate corner
 
 # ===========================================================================
 # 9) LOCAL PLANNER PARAMETERS (RRT / A*)
@@ -304,20 +306,6 @@ ASTAR_SIDE_COST = 1.0         # sideways-turn penalty | Van-Ramp: 1.0 (same)
 ASTAR_NEIGHBORHOOD = 2        # 1 = 8, 2 = 24 neighbours | Van-Ramp: 2 (same)
 
 
-
-# ===========================================================================
-# 10) PSO PARAMETERS (all of them are here)
-#     There are two separate uses:
-#     - OFFLINE: compute_tsp_path.py, runs once, heavy settings.
-#     - REPLAN : simulation_update.py, runs every REPLAN_PERIOD frames,
-#                light settings so that it does not freeze the animation.
-# ===========================================================================
-PSO_OFFLINE_PARTICLES = 250
-PSO_OFFLINE_ITERS = 5000
-PSO_OFFLINE_RUNS = 10        # how many times to run, to pick the best one
-
-PSO_REPLAN_PARTICLES = 500
-PSO_REPLAN_ITERS = 300
 
 
 # ===========================================================================
@@ -349,11 +337,6 @@ def _validate_no_overlap():
                         f"Move the initial position outside the band."
                     )
 
-    for i, wp in enumerate(WAYPOINTS):
-        for rect in RECT_OBSTACLES:
-            if point_in_rect(wp, rect):
-                raise ValueError(f"WAYPOINTS[{i}] = {wp.tolist()} is INSIDE rectangle {rect}.")
-
     for name, pt in [("Q_START", Q_START), ("Q_GOAL_FINAL", Q_GOAL_FINAL)]:
         for rect in RECT_OBSTACLES:
             if point_in_rect(pt, rect):
@@ -382,7 +365,6 @@ def new_scenario_state():
         "rect_obstacles": [row[:] for row in RECT_OBSTACLES],
         "expanded_rects": [row[:] for row in EXPANDED_RECTS],
         "eps_expanded_rects": [row[:] for row in EPS_EXPANDED_RECTS],
-        "waypoints": WAYPOINTS.copy(),
         "rectangle_speeds": RECTANGLE_SPEEDS.copy(),
     }
 
