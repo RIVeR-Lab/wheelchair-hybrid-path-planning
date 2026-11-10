@@ -7,8 +7,7 @@ The global visiting order of the stations is computed by solving a Traveling Sal
 This branch (`main`) contains the **station-based scenario**. The **Van-Ramp scenario** is in the [`van-ramp`](../../tree/van-ramp) branch.
 
 - Paper: *A Hybrid Multi-Goal Path Planning Framework for Powered Wheelchairs in Dynamic Environments: From Simulation to Real-World Validation* (under review)
-- Project website: [WEBSITE LINK]
-
+- Project website: https://river-lab.github.io/AutonomousWheelchair/
 ## Requirements
 
 - Python 3.8 or newer
