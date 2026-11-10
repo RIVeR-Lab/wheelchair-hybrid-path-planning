@@ -7,7 +7,7 @@ This branch (`van-ramp`) contains the **Van-Ramp scenario**, a simulation-to-rea
 Unlike the station-based scenario, there are no stations to order, so no TSP is solved. Instead, the global path is a direct corner-routing path from the wheelchair's current position to the goal around the expanded vans, **recomputed online at every time step**. A Potential Field (PF) transfers this global path information to the local planners, an enhanced RRT and a modified A*, which are run side by side as **PF–RRT** and **PF–A\***.
 
 - Paper: *A Hybrid Multi-Goal Path Planning Framework for Powered Wheelchairs in Dynamic Environments: From Simulation to Real-World Validation* (under review)
-- Project website: [WEBSITE LINK]
+- Project website: https://river-lab.github.io/AutonomousWheelchair/
 
 ## Requirements
 
